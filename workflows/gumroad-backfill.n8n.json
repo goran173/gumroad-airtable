@@ -1,0 +1,93 @@
+{
+  "name": "Gumroad sales → Airtable (backfill, run once)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "bfd408cb-336b-4966-9031-47e85fffaa5c",
+      "name": "Run backfill",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- Settings: fill these in once ----\nconst AIRTABLE_BASE_ID = 'appXXXXXXXXXXXXXX';   // from the Airtable URL: airtable.com/appXXXX/...\nconst AIRTABLE_TABLE = 'Sales';                  // table name\nconst GUMROAD_ACCESS_TOKEN = 'PASTE-TOKEN';      // Gumroad > Settings > Advanced > Applications; delete after the run\nconst SALES_AFTER = '';                            // optional, e.g. '2026-01-01'; empty = all sales\n\nfunction toAmount(cents) {\n  const n = Number(cents);\n  return Number.isFinite(n) ? Math.round(n) / 100 : null;\n}\n\nfunction toBool(v) {\n  return v === true || v === \"true\" || v === 1 || v === \"1\";\n}\n\nfunction toIso(v) {\n  const d = v ? new Date(v) : null;\n  return d && !Number.isNaN(d.getTime()) ? d.toISOString() : null;\n}\n\nfunction mapApiSale(s) {\n  return {\n    \"Sale ID\": String(s.id),\n    \"Order number\": s.order_id != null ? String(s.order_id) : null,\n    Date: toIso(s.created_at),\n    Email: s.email || s.purchase_email || null,\n    Name: s.full_name || null,\n    \"Product ID\": s.product_id || null,\n    Product: s.product_name || null,\n    Amount: toAmount(s.price),\n    Currency: s.currency ? String(s.currency).toUpperCase() : null,\n    Quantity: s.quantity != null ? Number(s.quantity) : 1,\n    Refunded: toBool(s.refunded),\n    Test: false,\n    Source: \"backfill\",\n  };\n}\n\nfunction clean(fields) {\n  const out = {};\n  for (const [k, v] of Object.entries(fields)) if (v !== null && v !== undefined && v !== \"\") out[k] = v;\n  return out;\n}\n\nfunction upsertBody(records) {\n  return {\n    performUpsert: { fieldsToMergeOn: [\"Sale ID\"] },\n    typecast: true,\n    records: records.map((f) => ({ fields: clean(f) })),\n  };\n}\n\nfunction chunk(list, size) {\n  const out = [];\n  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));\n  return out;\n}\n\nasync function fetchAllSales(get, accessToken, after) {\n  const sales = [];\n  let pageKey = null;\n  for (let page = 0; page < 1000; page++) {\n    const qs = { access_token: accessToken };\n    if (after) qs.after = after;\n    if (pageKey) qs.page_key = pageKey;\n    const res = await get({ method: \"GET\", url: \"https://api.gumroad.com/v2/sales\", qs, json: true });\n    if (!res || res.success === false) throw new Error(\"Gumroad API refused the request (check the access token)\");\n    sales.push(...(res.sales || []));\n    pageKey = res.next_page_key || null;\n    if (!pageKey) break;\n  }\n  return sales;\n}\n\nconst get = (opts) => this.helpers.httpRequest(opts);\nconst sales = await fetchAllSales(get, GUMROAD_ACCESS_TOKEN, SALES_AFTER || null);\nconst url = 'https://api.airtable.com/v0/' + AIRTABLE_BASE_ID + '/' + encodeURIComponent(AIRTABLE_TABLE);\nreturn chunk(sales.map(mapApiSale), 10).map((records) => ({ json: { url, body: upsertBody(records) } }));\n"
+      },
+      "id": "da323368-085f-46bc-bf09-b2ac7d94c214",
+      "name": "Fetch all Gumroad sales",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $json.url }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "airtableTokenApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 250
+            }
+          }
+        }
+      },
+      "id": "9db1eccc-7707-4de2-aaef-4b84bcce4261",
+      "name": "Upsert into Airtable",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "",
+          "name": "Airtable token"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Run backfill": {
+      "main": [
+        [
+          {
+            "node": "Fetch all Gumroad sales",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch all Gumroad sales": {
+      "main": [
+        [
+          {
+            "node": "Upsert into Airtable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

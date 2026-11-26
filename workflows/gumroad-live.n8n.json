@@ -1,0 +1,99 @@
+{
+  "name": "Gumroad sales → Airtable (live)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "gumroad-sale",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "0d39b146-69e1-40eb-a079-079ac4e54ffc",
+      "name": "Gumroad Ping",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "28c4e8f4-4e43-41d3-868c-98219b0d7148"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- Settings: fill these in once ----\nconst AIRTABLE_BASE_ID = 'appXXXXXXXXXXXXXX';   // from the Airtable URL: airtable.com/appXXXX/...\nconst AIRTABLE_TABLE = 'Sales';                  // table name\nconst PING_KEY = 'CHANGE-ME-LONG-RANDOM';        // also in the Gumroad ping URL: ...?key=<this>\n\nfunction toAmount(cents) {\n  const n = Number(cents);\n  return Number.isFinite(n) ? Math.round(n) / 100 : null;\n}\n\nfunction toBool(v) {\n  return v === true || v === \"true\" || v === 1 || v === \"1\";\n}\n\nfunction toIso(v) {\n  const d = v ? new Date(v) : null;\n  return d && !Number.isNaN(d.getTime()) ? d.toISOString() : null;\n}\n\nfunction mapPing(b) {\n  return {\n    \"Sale ID\": String(b.sale_id),\n    \"Order number\": b.order_number != null ? String(b.order_number) : null,\n    Date: toIso(b.sale_timestamp),\n    Email: b.email || b.purchaser_email || null,\n    Name: b.full_name || null,\n    \"Product ID\": b.product_id || b.short_product_id || null,\n    Product: b.product_name || null,\n    Amount: toAmount(b.price),\n    Currency: b.currency ? String(b.currency).toUpperCase() : null,\n    Quantity: b.quantity != null ? Number(b.quantity) : 1,\n    Refunded: toBool(b.refunded),\n    Test: toBool(b.test),\n    Source: \"ping\",\n  };\n}\n\nfunction clean(fields) {\n  const out = {};\n  for (const [k, v] of Object.entries(fields)) if (v !== null && v !== undefined && v !== \"\") out[k] = v;\n  return out;\n}\n\nfunction upsertBody(records) {\n  return {\n    performUpsert: { fieldsToMergeOn: [\"Sale ID\"] },\n    typecast: true,\n    records: records.map((f) => ({ fields: clean(f) })),\n  };\n}\n\nfunction checkKey(query, secret) {\n  if (!secret) return true;\n  return Boolean(query) && query.key === secret;\n}\n\nconst url = 'https://api.airtable.com/v0/' + AIRTABLE_BASE_ID + '/' + encodeURIComponent(AIRTABLE_TABLE);\nconst out = [];\nfor (const item of $input.all()) {\n  const query = item.json.query || {};\n  const body = item.json.body || {};\n  if (!checkKey(query, PING_KEY)) throw new Error('Refused: the ping URL has no or a wrong ?key=');\n  if (!body.sale_id) throw new Error('Not a Gumroad sale (no sale_id in the request)');\n  out.push({ json: { url, body: upsertBody([mapPing(body)]) } });\n}\nreturn out;\n"
+      },
+      "id": "bf399e48-e15d-4768-97aa-3f59c47498c9",
+      "name": "Check & map sale",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $json.url }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "airtableTokenApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 250
+            }
+          }
+        }
+      },
+      "id": "c7db3a10-e937-49c4-9cac-d6d366af6f1e",
+      "name": "Upsert into Airtable",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "",
+          "name": "Airtable token"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Gumroad Ping": {
+      "main": [
+        [
+          {
+            "node": "Check & map sale",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check & map sale": {
+      "main": [
+        [
+          {
+            "node": "Upsert into Airtable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
